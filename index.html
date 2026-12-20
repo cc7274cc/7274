@@ -386,12 +386,16 @@
     }
 
     .photo-block { margin-top: 0.75rem; }
+    .photo-slot { padding: 0.6rem 0; border-top: 1px dashed var(--line); }
+    .photo-slot:first-of-type { border-top: 0; padding-top: 0; }
+    .photo-slot-title { font-size: 0.86rem; font-weight: 600; color: var(--text); }
     .photo-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.4rem; }
     .photo-preview { margin-top: 0.6rem; display: none; align-items: center; gap: 0.6rem; }
     .photo-preview.show { display: flex; }
     .photo-preview img { width: 5.5rem; height: 5.5rem; object-fit: cover; border-radius: 0.5rem; border: 1px solid var(--line); background: #fff; }
-    .photo-mini { display: inline-flex; width: 3.2rem; height: 3.2rem; border-radius: 0.4rem; overflow: hidden; border: 1px solid var(--line); vertical-align: middle; margin-right: 0.5rem; cursor: zoom-in; padding: 0; }
+    .photo-mini { display: inline-flex; width: 3.2rem; height: 3.2rem; border-radius: 0.4rem; overflow: hidden; border: 1px solid var(--line); vertical-align: middle; margin-right: 0.35rem; cursor: zoom-in; padding: 0; }
     .photo-mini img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .photo-mini-label { font-size: 0.72rem; color: var(--muted); margin-right: 0.5rem; }
     .photo-flag { color: var(--brand-dark); font-weight: 600; }
     .viewer { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,0.92); display: none; align-items: center; justify-content: center; padding: 1rem; }
     .viewer.show { display: flex; }
@@ -511,18 +515,47 @@
         </div>
 
         <div class="field photo-block">
-          <span class="field-label">错题照片（拍照存档，文字仍需手动录入）</span>
-          <div class="photo-actions">
-            <button type="button" id="takePhotoBtn" class="btn-soft">拍照</button>
-            <button type="button" id="choosePhotoBtn" class="btn-ghost">从相册选</button>
-            <input id="itemCameraInput" type="file" accept="image/*" capture="environment" style="display:none;">
-            <input id="itemGalleryInput" type="file" accept="image/*" style="display:none;">
+          <span class="field-label">照片存档（拍照或选图，文字仍需手动录入）</span>
+
+          <div class="photo-slot">
+            <div class="photo-slot-title">题干照片</div>
+            <div class="photo-actions">
+              <button type="button" class="btn-soft" data-photo-slot="stem" data-photo-action="camera">拍照</button>
+              <button type="button" class="btn-ghost" data-photo-slot="stem" data-photo-action="gallery">从相册选</button>
+            </div>
+            <div class="photo-preview" data-photo-preview="stem">
+              <img alt="题干照片预览">
+              <button type="button" class="btn-danger" data-photo-slot="stem" data-photo-action="remove">移除</button>
+            </div>
           </div>
-          <div id="itemPhotoPreview" class="photo-preview">
-            <img id="itemPhotoPreviewImg" alt="错题照片预览">
-            <button type="button" id="removePhotoBtn" class="btn-danger">移除照片</button>
+
+          <div class="photo-slot">
+            <div class="photo-slot-title">答案 / 解析照片</div>
+            <div class="photo-actions">
+              <button type="button" class="btn-soft" data-photo-slot="answer" data-photo-action="camera">拍照</button>
+              <button type="button" class="btn-ghost" data-photo-slot="answer" data-photo-action="gallery">从相册选</button>
+            </div>
+            <div class="photo-preview" data-photo-preview="answer">
+              <img alt="答案照片预览">
+              <button type="button" class="btn-danger" data-photo-slot="answer" data-photo-action="remove">移除</button>
+            </div>
           </div>
-          <p class="muted" style="margin:0.4rem 0 0; font-size:0.8rem;">照片会自动压缩后仅存本机，不上传、不联网。</p>
+
+          <div class="photo-slot">
+            <div class="photo-slot-title">其他照片</div>
+            <div class="photo-actions">
+              <button type="button" class="btn-soft" data-photo-slot="other" data-photo-action="camera">拍照</button>
+              <button type="button" class="btn-ghost" data-photo-slot="other" data-photo-action="gallery">从相册选</button>
+            </div>
+            <div class="photo-preview" data-photo-preview="other">
+              <img alt="其他照片预览">
+              <button type="button" class="btn-danger" data-photo-slot="other" data-photo-action="remove">移除</button>
+            </div>
+          </div>
+
+          <input id="itemCameraInput" type="file" accept="image/*" capture="environment" style="display:none;">
+          <input id="itemGalleryInput" type="file" accept="image/*" style="display:none;">
+          <p class="muted" style="margin:0.4rem 0 0; font-size:0.8rem;">照片自动压缩后仅存本机，不上传、不联网。</p>
         </div>
 
         <div class="field" style="margin-top:0.75rem;">
@@ -792,9 +825,13 @@
       let db = null;
       let config = loadConfig();
       let itemConfirmState = { confirmed: false, value: false };
-      let itemPhotoData = ''; // 当前表单待保存的照片 dataURL（压缩后）
+      const PHOTO_SLOTS = ['stem', 'answer', 'other']; // 题干照 / 答案照 / 其他照
+      let itemPhotos = { stem: '', answer: '', other: '' }; // 表单中三槽位的照片 dataURL
+      let photoTargetSlot = 'other'; // 当前文件选择框对应的槽位
       const PHOTO_MAX_EDGE = 1280; // 照片压缩最大边长
       const PHOTO_QUALITY = 0.72;
+
+      function photoKey(itemId, slot) { return itemId + '::' + slot; }
       const state = {
         exams: [],
         items: [],
@@ -958,7 +995,11 @@
         });
         const thumbs = await getAll('thumbnails');
         state.photos = {};
-        thumbs.forEach(function (t) { if (t && t.id) state.photos[t.id] = t.dataUrl || ''; });
+        thumbs.forEach(function (t) {
+          if (!t || !t.id) return;
+          const key = t.id.indexOf('::') >= 0 ? t.id : photoKey(t.id, 'other'); // 兼容旧版单张照片
+          state.photos[key] = t.dataUrl || '';
+        });
         if (state.activeExamId && !state.exams.some(function (e) { return e.id === state.activeExamId; })) {
           state.activeExamId = null;
         }
@@ -1005,29 +1046,41 @@
         });
       }
 
+      const PHOTO_SLOT_LABELS = { stem: '题干', answer: '答案', other: '其他' };
+
       function renderItemPhotoPreview() {
-        const box = document.getElementById('itemPhotoPreview');
-        const img = document.getElementById('itemPhotoPreviewImg');
-        if (itemPhotoData) {
-          img.src = itemPhotoData;
-          box.classList.add('show');
-        } else {
-          img.removeAttribute('src');
-          box.classList.remove('show');
-        }
+        PHOTO_SLOTS.forEach(function (slot) {
+          const box = document.querySelector('[data-photo-preview="' + slot + '"]');
+          if (!box) return;
+          const img = box.querySelector('img');
+          const dataUrl = itemPhotos[slot];
+          if (dataUrl) {
+            img.src = dataUrl;
+            box.classList.add('show');
+          } else {
+            img.removeAttribute('src');
+            box.classList.remove('show');
+          }
+        });
       }
 
-      function setItemPhoto(dataUrl) {
-        itemPhotoData = dataUrl || '';
+      function setItemPhoto(slot, dataUrl) {
+        if (PHOTO_SLOTS.indexOf(slot) < 0) return;
+        itemPhotos[slot] = dataUrl || '';
         renderItemPhotoPreview();
       }
 
-      async function handlePhotoFile(file) {
+      function clearItemPhotos() {
+        PHOTO_SLOTS.forEach(function (slot) { itemPhotos[slot] = ''; });
+        renderItemPhotoPreview();
+      }
+
+      async function handlePhotoFile(slot, file) {
         if (!file) return;
         try {
           const dataUrl = await compressImage(file);
-          setItemPhoto(dataUrl);
-          showToast('照片已就绪，保存题目后生效');
+          setItemPhoto(slot, dataUrl);
+          showToast(PHOTO_SLOT_LABELS[slot] + '照片已就绪，保存题目后生效');
         } catch (err) {
           showToast(err && err.message ? err.message : '照片处理失败');
         }
@@ -1044,10 +1097,16 @@
         document.getElementById('photoViewerImg').removeAttribute('src');
       }
 
-      function photoMiniHtml(photoId) {
-        const dataUrl = state.photos[photoId];
-        if (!dataUrl) return '';
-        return '<button type="button" class="photo-mini" data-action="view-photo" data-id="' + esc(photoId) + '" aria-label="查看照片"><img src="' + dataUrl + '" alt="错题照片"></button>';
+      function photoMinisHtml(itemId) {
+        let html = '';
+        PHOTO_SLOTS.forEach(function (slot) {
+          const dataUrl = state.photos[photoKey(itemId, slot)];
+          if (!dataUrl) return;
+          const key = photoKey(itemId, slot);
+          html += '<span class="photo-mini-label">' + esc(PHOTO_SLOT_LABELS[slot]) + '</span>' +
+            '<button type="button" class="photo-mini" data-action="view-photo" data-id="' + esc(key) + '" aria-label="查看' + esc(PHOTO_SLOT_LABELS[slot]) + '照片"><img src="' + dataUrl + '" alt="' + esc(PHOTO_SLOT_LABELS[slot]) + '照片"></button>';
+        });
+        return html;
       }
 
       function showToast(message) {
@@ -1208,7 +1267,7 @@
             ? (i.isCorrect ? '<span class="badge ok">已确认 · 对</span>' : '<span class="badge bad">已确认 · 错</span>')
             : '<span class="badge warn">未确认</span>';
           return '<div class="list-item">' +
-            '<div class="list-title">' + photoMiniHtml(i.id) + '<strong>' + esc(i.questionNo || '未编号') + '</strong>' + correctBadge + '</div>' +
+            '<div class="list-title">' + photoMinisHtml(i.id) + '<strong>' + esc(i.questionNo || '未编号') + '</strong>' + correctBadge + '</div>' +
             '<div class="item-text">' + esc(i.stemText || '（无题干）') + '</div>' +
             '<div class="kv">' +
               '<dt>得分</dt><dd>' + num(i.score) + ' / ' + num(i.fullScore) + '</dd>' +
@@ -1249,7 +1308,14 @@
         document.getElementById('itemCauseMain').value = item.causeMain || '';
         document.getElementById('itemNote').value = item.note || '';
         renderCauseTagChecks(item.causeTags || []);
-        setItemPhoto(item.id ? (state.photos[item.id] || '') : '');
+        if (item.id) {
+          PHOTO_SLOTS.forEach(function (slot) {
+            itemPhotos[slot] = state.photos[photoKey(item.id, slot)] || '';
+          });
+        } else {
+          clearItemPhotos();
+        }
+        renderItemPhotoPreview();
         itemConfirmState = item.id
           ? { confirmed: !!item.confirmed, value: !!item.isCorrect }
           : { confirmed: false, value: false };
@@ -1292,7 +1358,7 @@
         const step = Number(w.reviewStep || 0);
         const nextLabel = w.completed ? '已完成全部回访' : ('第 ' + (step + 1) + ' 次回访：' + (w.nextReviewAt || '待生成'));
         return '<div class="list-item">' +
-          '<div class="list-title">' + photoMiniHtml(w.itemId) + '<strong>' + esc(w.questionNo || '未编号') + ' · ' + esc(exam ? exam.name : '未知考试') + '</strong>' +
+          '<div class="list-title">' + photoMinisHtml(w.itemId) + '<strong>' + esc(w.questionNo || '未编号') + ' · ' + esc(exam ? exam.name : '未知考试') + '</strong>' +
             (w.completed ? '<span class="badge ok">已完成</span>' : (isDaily ? '<span class="badge bad">今日到期</span>' : '<span class="badge warn">' + esc(nextLabel) + '</span>')) +
           '</div>' +
           '<div class="item-text">' + esc(w.stemText || '（无题干）') + '</div>' +
@@ -1855,11 +1921,17 @@
           updatedAt: new Date().toISOString()
         };
         await put('exam_items', item);
-        if (itemPhotoData) {
-          await put('thumbnails', { id: item.id, dataUrl: itemPhotoData, updatedAt: new Date().toISOString() });
-        } else {
-          await remove('thumbnails', item.id);
+        const photoStamp = new Date().toISOString();
+        for (let s = 0; s < PHOTO_SLOTS.length; s++) {
+          const slot = PHOTO_SLOTS[s];
+          const key = photoKey(item.id, slot);
+          if (itemPhotos[slot]) {
+            await put('thumbnails', { id: key, dataUrl: itemPhotos[slot], updatedAt: photoStamp });
+          } else {
+            await remove('thumbnails', key);
+          }
         }
+        await remove('thumbnails', item.id); // 清理旧版单张照片记录
         if (exam.autoTotal !== false) {
           const all = await getByIndex('exam_items', 'examId', exam.id);
           exam.totalScore = all.reduce(function (a, i) { return a + num(i.score); }, 0);
@@ -1876,7 +1948,8 @@
         const item = state.items.find(function (i) { return i.id === id; });
         if (!item || !window.confirm('确定删除这道题吗？')) return;
         await remove('exam_items', id);
-        await remove('thumbnails', id);
+        await remove('thumbnails', id); // 旧版单张照片
+        for (let s = 0; s < PHOTO_SLOTS.length; s++) await remove('thumbnails', photoKey(id, PHOTO_SLOTS[s]));
         const exam = state.exams.find(function (e) { return e.id === item.examId; });
         if (exam && exam.autoTotal !== false) {
           const all = await getByIndex('exam_items', 'examId', item.examId);
@@ -2115,21 +2188,29 @@
           updateConfirmUI();
         });
 
-        document.getElementById('takePhotoBtn').addEventListener('click', function () {
-          document.getElementById('itemCameraInput').click();
-        });
-        document.getElementById('choosePhotoBtn').addEventListener('click', function () {
-          document.getElementById('itemGalleryInput').click();
+        document.querySelectorAll('[data-photo-action]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            const slot = btn.getAttribute('data-photo-slot');
+            const action = btn.getAttribute('data-photo-action');
+            if (action === 'camera') {
+              photoTargetSlot = slot;
+              document.getElementById('itemCameraInput').click();
+            } else if (action === 'gallery') {
+              photoTargetSlot = slot;
+              document.getElementById('itemGalleryInput').click();
+            } else if (action === 'remove') {
+              setItemPhoto(slot, '');
+            }
+          });
         });
         document.getElementById('itemCameraInput').addEventListener('change', function (e) {
-          handlePhotoFile(e.target.files && e.target.files[0]);
+          handlePhotoFile(photoTargetSlot, e.target.files && e.target.files[0]);
           e.target.value = '';
         });
         document.getElementById('itemGalleryInput').addEventListener('change', function (e) {
-          handlePhotoFile(e.target.files && e.target.files[0]);
+          handlePhotoFile(photoTargetSlot, e.target.files && e.target.files[0]);
           e.target.value = '';
         });
-        document.getElementById('removePhotoBtn').addEventListener('click', function () { setItemPhoto(''); });
         document.getElementById('viewerCloseBtn').addEventListener('click', closePhotoViewer);
         document.getElementById('photoViewer').addEventListener('click', function (e) {
           if (e.target === this) closePhotoViewer();
