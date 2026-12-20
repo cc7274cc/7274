@@ -1,5 +1,5 @@
 /* 龙鳞 Service Worker：修改 index.html 后手动递增 CACHE 版本号即可强制更新 */
-const CACHE = 'longlin-v1';
+const CACHE = 'longlin-v2';
 const ASSETS = [
   './',
   './index.html',

@@ -324,6 +324,7 @@
     .axis-label { fill: #7a6f69; font-size: 11px; }
     .threshold { stroke: #c62828; stroke-width: 1.2; stroke-dasharray: 5 4; opacity: 0.75; }
     .threshold-label { fill: #c62828; font-size: 11px; font-weight: 700; }
+    .clickable-point { cursor: pointer; }
 
     .chart-wrap {
       border: 1px dashed var(--line);
@@ -403,6 +404,7 @@
 
   <main>
     <section id="tab-exams" class="tab-panel active" aria-label="考试管理">
+      <div id="homeWeakReminder" class="reminder hidden"></div>
       <div class="card">
         <h2>考试管理</h2>
         <div class="form-grid">
@@ -581,15 +583,46 @@
     </section>
 
     <section id="tab-charts" class="tab-panel" aria-label="成绩分析">
-      <div id="weakReminder" class="reminder hidden">最近 3 次总分连续下降，建议关注薄弱知识点。</div>
+      <div id="weakReminder" class="reminder hidden"></div>
 
       <div class="card">
-        <h2>总分趋势</h2>
-        <p class="muted" style="margin-top:0;">实线为总分，虚线为最近 3 次移动平均；低于阈值标红。</p>
+        <h2>曲线筛选</h2>
+        <div class="form-grid">
+          <div class="field">
+            <label for="chartSubjectFilter">学科</label>
+            <select id="chartSubjectFilter"></select>
+          </div>
+          <div class="field">
+            <label for="chartTypeFilter">考试类型</label>
+            <select id="chartTypeFilter"></select>
+          </div>
+          <div class="field">
+            <label for="chartDateFrom">开始日期</label>
+            <input id="chartDateFrom" type="date">
+          </div>
+          <div class="field">
+            <label for="chartDateTo">结束日期</label>
+            <input id="chartDateTo" type="date">
+          </div>
+          <div class="field">
+            <label for="chartView">查看视图</label>
+            <select id="chartView">
+              <option value="total">总分</option>
+              <option value="ma">最近3次移动平均</option>
+              <option value="kp">单知识点得分率</option>
+            </select>
+          </div>
+        </div>
+        <div id="pointDetail" class="reminder hidden" style="margin-top:0.75rem;"></div>
+      </div>
+
+      <div id="totalScoreCard" class="card">
+        <h2 id="totalScoreTitle">总分趋势</h2>
+        <p id="totalScoreDesc" class="muted" style="margin-top:0;">数据自动汇总自考试与题目；得分率低于 60% 的点标红，点击数据点查看详情。</p>
         <div id="totalScoreChart" class="chart-wrap"></div>
       </div>
 
-      <div class="card">
+      <div id="kpRateCard" class="card hidden">
         <h2>单知识点得分率</h2>
         <div class="field">
           <label for="chartKpSelect">选择知识点</label>
@@ -615,7 +648,7 @@
           <input id="subjectInput" type="text" placeholder="新增学科，例如：物理">
           <button id="addSubjectBtn" class="btn-primary">添加</button>
         </div>
-        <div id="subjectList" class="check-grid" style="margin-top:0.75rem;"></div>
+        <div id="subjectManageList" class="check-grid" style="margin-top:0.75rem;"></div>
       </div>
 
       <div class="card">
@@ -1210,8 +1243,11 @@
           }
           s.values.forEach(function (v, i) {
             if (!Number.isFinite(v)) return;
-            const bad = Number.isFinite(threshold) && s.markThreshold && v < threshold;
-            svg += '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(v).toFixed(1) + '" r="' + (bad ? 5 : 3.5) + '" fill="' + (bad ? '#c62828' : s.color) + '"><title>' + esc(s.name || '') + ' ' + esc(labels[i] || '') + '：' + v.toFixed(1) + '</title></circle>';
+            const bad = Array.isArray(s.badValues)
+              ? !!s.badValues[i]
+              : (Number.isFinite(threshold) && s.markThreshold && v < threshold);
+            const examId = s.ids && s.ids[i] ? s.ids[i] : '';
+            svg += '<circle class="clickable-point" data-exam-id="' + esc(examId) + '" cx="' + x(i).toFixed(1) + '" cy="' + y(v).toFixed(1) + '" r="' + (bad ? 5 : 3.5) + '" fill="' + (bad ? '#c62828' : s.color) + '"><title>' + esc(s.name || '') + ' ' + esc(labels[i] || '') + '：' + v.toFixed(1) + '</title></circle>';
           });
         });
         labels.forEach(function (lab, i) {
@@ -1240,20 +1276,188 @@
         return svg;
       }
 
+      const RATE_RED_LINE = 60;
+
+      function scoreRateOf(exam) {
+        const full = num(exam && exam.fullScore);
+        if (full <= 0) return 0;
+        return num(exam && exam.totalScore) / full * 100;
+      }
+
+      function sortedExams() {
+        return state.exams.slice().sort(function (a, b) {
+          return String(a.date || '').localeCompare(String(b.date || ''));
+        });
+      }
+
+      function uniqueOptions(values) {
+        return Array.from(new Set(values.filter(function (v) {
+          return typeof v === 'string' && v.trim();
+        }))).sort(function (a, b) { return a.localeCompare(b, 'zh-CN'); });
+      }
+
+      function fillChartFilters() {
+        const subjectSel = document.getElementById('chartSubjectFilter');
+        const prevSubject = subjectSel.value;
+        const subjects = uniqueOptions(config.subjects.concat(state.exams.map(function (e) { return e.subject; })));
+        subjectSel.innerHTML = '<option value="">全部学科</option>' + subjects.map(function (s) {
+          return '<option value="' + esc(s) + '">' + esc(s) + '</option>';
+        }).join('');
+        subjectSel.value = subjects.indexOf(prevSubject) >= 0 ? prevSubject : '';
+
+        const typeSel = document.getElementById('chartTypeFilter');
+        const prevType = typeSel.value;
+        const types = uniqueOptions(state.exams.map(function (e) { return e.type; }));
+        typeSel.innerHTML = '<option value="">全部类型</option>' + types.map(function (t) {
+          return '<option value="' + esc(t) + '">' + esc(t) + '</option>';
+        }).join('');
+        typeSel.value = types.indexOf(prevType) >= 0 ? prevType : '';
+      }
+
+      function getFilteredExams() {
+        const subject = document.getElementById('chartSubjectFilter').value;
+        const type = document.getElementById('chartTypeFilter').value;
+        const from = document.getElementById('chartDateFrom').value;
+        const to = document.getElementById('chartDateTo').value;
+        return sortedExams().filter(function (e) {
+          if (subject && e.subject !== subject) return false;
+          if (type && e.type !== type) return false;
+          if (from && String(e.date || '') < from) return false;
+          if (to && String(e.date || '') > to) return false;
+          return true;
+        });
+      }
+
+      function getExamDetail(examId) {
+        const e = state.exams.find(function (x) { return x.id === examId; });
+        if (!e) return null;
+        const full = num(e.fullScore);
+        const total = num(e.totalScore);
+        let wrongRows = state.wrong.filter(function (w) { return w.examId === examId; });
+        if (!wrongRows.length) {
+          wrongRows = state.items.filter(function (i) {
+            return i.examId === examId && i.confirmed && !i.isCorrect;
+          });
+        }
+        const counts = {};
+        wrongRows.forEach(function (w) {
+          const c = w.causeMain || '未分类';
+          counts[c] = (counts[c] || 0) + 1;
+        });
+        const mainCause = Object.keys(counts).sort(function (a, b) {
+          return counts[b] - counts[a];
+        })[0] || '—';
+        return {
+          examId: examId,
+          date: e.date || '',
+          name: e.name || '未命名考试',
+          subject: e.subject || '',
+          type: e.type || '',
+          total: total,
+          full: full,
+          rate: full > 0 ? total / full * 100 : 0,
+          wrongCount: wrongRows.length,
+          mainCause: mainCause,
+          mainCount: counts[mainCause] || 0
+        };
+      }
+
+      function showPointDetail(examId) {
+        const d = getExamDetail(examId);
+        if (!d) return;
+        const box = document.getElementById('pointDetail');
+        box.innerHTML = '<strong>' + esc(d.date) + ' · ' + esc(d.name) + '</strong><br>' +
+          '总分：' + d.total + ' / ' + d.full + '（得分率 ' + d.rate.toFixed(1) + '%）<br>' +
+          '错题数：' + d.wrongCount + '<br>' +
+          '主要错因：' + esc(d.mainCause) + '（' + d.mainCount + ' 题）';
+        box.classList.remove('hidden');
+      }
+
+      function computeWeakMessages() {
+        const messages = [];
+        if (!config.weakReminder) return messages;
+        const exams = sortedExams();
+        const scored = exams.filter(function (e) {
+          return num(e.fullScore) > 0;
+        });
+        const rates = scored.map(function (e) { return scoreRateOf(e); });
+        if (rates.length >= 3) {
+          const n = rates.length;
+          if (rates[n - 3] > rates[n - 2] && rates[n - 2] > rates[n - 1]) {
+            messages.push('最近 3 次考试得分率连续下降');
+          }
+        }
+        state.kps.forEach(function (k) {
+          const kpRates = [];
+          exams.forEach(function (e) {
+            const items = state.items.filter(function (i) { return i.examId === e.id && i.kpId === k.id; });
+            const full = items.reduce(function (a, i) { return a + num(i.fullScore); }, 0);
+            if (full <= 0) return;
+            const score = items.reduce(function (a, i) { return a + num(i.score); }, 0);
+            kpRates.push(score / full * 100);
+          });
+          if (kpRates.length < 2) return;
+          const n = kpRates.length;
+          const twoDeclines = n >= 3 && kpRates[n - 3] > kpRates[n - 2] && kpRates[n - 2] > kpRates[n - 1];
+          const prior = kpRates.slice(0, -1);
+          const mean = prior.reduce(function (a, b) { return a + b; }, 0) / prior.length;
+          const belowMean = mean > 0 && kpRates[n - 1] < mean * 0.85;
+          if (twoDeclines || belowMean) {
+            messages.push('知识点「' + k.name + '」' + (twoDeclines ? '连续两次下降' : '低于历史均值 15%'));
+          }
+        });
+        return messages;
+      }
+
+      function renderWeakMessages() {
+        const messages = computeWeakMessages();
+        const text = messages.length ? messages.join('；') + '，建议关注薄弱知识点。' : '';
+        ['homeWeakReminder', 'weakReminder'].forEach(function (id) {
+          const el = document.getElementById(id);
+          if (!el) return;
+          el.textContent = text;
+          el.classList.toggle('hidden', !text);
+        });
+      }
+
       function renderCharts() {
-        const exams = state.exams.slice();
-        const withScore = exams.filter(function (e) { return num(e.totalScore) > 0; });
+        fillChartFilters();
+        document.getElementById('pointDetail').classList.add('hidden');
+        const view = document.getElementById('chartView').value || 'total';
+        const exams = getFilteredExams();
+        const totalCard = document.getElementById('totalScoreCard');
+        const kpCard = document.getElementById('kpRateCard');
+        totalCard.classList.toggle('hidden', view === 'kp');
+        kpCard.classList.toggle('hidden', view !== 'kp');
+        document.getElementById('totalScoreTitle').textContent = view === 'ma' ? '最近 3 次移动平均' : '总分趋势';
+        document.getElementById('totalScoreDesc').textContent = view === 'ma'
+          ? '按学科 / 类型 / 日期筛选后，展示总分的最近 3 次移动平均；点击数据点查看详情。'
+          : '数据自动汇总自考试与题目；得分率低于 60% 的点标红，点击数据点查看详情。';
+
+        const withScore = exams.filter(function (e) {
+          return num(e.fullScore) > 0;
+        });
         const labels = withScore.map(function (e) { return String(e.date || '').slice(5) || '无日期'; });
         const values = withScore.map(function (e) { return num(e.totalScore); });
-        document.getElementById('totalScoreChart').innerHTML = svgLineChart(
-          labels,
-          [
-            { name: '总分', values: values, color: '#b3261e', markThreshold: true },
-            { name: '3次移动平均', values: movingAverage(values, 3), color: '#c98a12', dashed: true }
-          ],
-          config.threshold,
-          '总分阈值 ' + config.threshold
-        );
+        const rates = withScore.map(function (e) { return scoreRateOf(e); });
+        const ids = withScore.map(function (e) { return e.id; });
+        const bad = rates.map(function (r) { return r < RATE_RED_LINE; });
+
+        let totalSeries = [];
+        if (view === 'total') {
+          totalSeries = [{ name: '总分', values: values, ids: ids, badValues: bad, color: '#b3261e' }];
+        } else if (view === 'ma') {
+          const maRates = movingAverage(rates, 3);
+          totalSeries = [{
+            name: '3次移动平均',
+            values: movingAverage(values, 3),
+            ids: ids,
+            badValues: maRates.map(function (r) { return r < RATE_RED_LINE; }),
+            color: '#c98a12',
+            dashed: true
+          }];
+        }
+        document.getElementById('totalScoreChart').innerHTML = svgLineChart(labels, totalSeries, null, '');
 
         const kpId = state.selectedKpId || (state.kps[0] && state.kps[0].id) || '';
         const kpRows = [];
@@ -1263,19 +1467,29 @@
             const full = items.reduce(function (a, i) { return a + num(i.fullScore); }, 0);
             if (full <= 0) return;
             const score = items.reduce(function (a, i) { return a + num(i.score); }, 0);
-            kpRows.push({ label: String(e.date || '').slice(5) || '无日期', value: score / full * 100 });
+            kpRows.push({ exam: e, value: score / full * 100 });
           });
         }
+        const kpValues = kpRows.map(function (r) { return r.value; });
         document.getElementById('kpRateChart').innerHTML = svgLineChart(
-          kpRows.map(function (r) { return r.label; }),
-          [{ name: '得分率', values: kpRows.map(function (r) { return r.value; }), color: '#2f6da4', markThreshold: true }],
-          config.rateThreshold,
-          '得分率阈值 ' + config.rateThreshold + '%'
+          kpRows.map(function (r) { return String(r.exam.date || '').slice(5) || '无日期'; }),
+          [{
+            name: '得分率',
+            values: kpValues,
+            ids: kpRows.map(function (r) { return r.exam.id; }),
+            badValues: kpValues.map(function (v) { return v < RATE_RED_LINE; }),
+            color: '#2f6da4'
+          }],
+          RATE_RED_LINE,
+          '得分率阈值 60%'
         );
 
+        const examIds = {};
+        exams.forEach(function (e) { examIds[e.id] = true; });
+        const scopedWrong = state.wrong.filter(function (w) { return examIds[w.examId]; });
         const mainCounts = {};
         CAUSE_MAINS.forEach(function (c) { mainCounts[c] = 0; });
-        state.wrong.forEach(function (w) { if (mainCounts[w.causeMain] != null) mainCounts[w.causeMain]++; });
+        scopedWrong.forEach(function (w) { if (mainCounts[w.causeMain] != null) mainCounts[w.causeMain]++; });
         const mainColors = ['#b3261e', '#c98a12', '#2f6da4'];
         document.getElementById('causeMainChart').innerHTML = svgBarChart(CAUSE_MAINS.map(function (c, i) {
           return { label: c, value: mainCounts[c], color: mainColors[i] };
@@ -1283,17 +1497,14 @@
 
         const tagCounts = {};
         config.causeTags.forEach(function (t) { tagCounts[t] = 0; });
-        state.wrong.forEach(function (w) {
+        scopedWrong.forEach(function (w) {
           (w.causeTags || []).forEach(function (t) { tagCounts[t] = (tagCounts[t] || 0) + 1; });
         });
         document.getElementById('causeTagChart').innerHTML = svgBarChart(config.causeTags.map(function (t) {
           return { label: t, value: tagCounts[t] || 0, color: '#8d6e63' };
         }));
 
-        const reminder = document.getElementById('weakReminder');
-        const last3 = values.slice(-3);
-        const declining = last3.length === 3 && last3[0] > last3[1] && last3[1] > last3[2];
-        reminder.classList.toggle('hidden', !(config.weakReminder && declining));
+        renderWeakMessages();
       }
 
       function renderSettings() {
@@ -1304,7 +1515,7 @@
         document.getElementById('rateThresholdInput').value = config.rateThreshold;
         document.getElementById('weakReminderInput').checked = !!config.weakReminder;
 
-        document.getElementById('subjectList').innerHTML = config.subjects.length
+        document.getElementById('subjectManageList').innerHTML = config.subjects.length
           ? config.subjects.map(function (s) {
               return '<span class="badge brand">' + esc(s) + ' <button type="button" data-type="subject" data-value="' + esc(s) + '" title="删除">×</button></span>';
             }).join('')
@@ -1586,6 +1797,19 @@
       }
 
       function buildBackup() {
+        const scoreHistory = sortedExams().map(function (e) {
+          const detail = getExamDetail(e.id);
+          return {
+            examId: e.id,
+            date: detail.date,
+            name: detail.name,
+            totalScore: detail.total,
+            fullScore: detail.full,
+            scoreRate: detail.rate,
+            wrongCount: detail.wrongCount,
+            mainCause: detail.mainCause
+          };
+        });
         return {
           app: APP_NAME,
           version: BACKUP_VERSION,
@@ -1594,7 +1818,8 @@
           exams: state.exams,
           exam_items: state.items,
           wrong_items: state.wrong,
-          knowledge_points: state.kps
+          knowledge_points: state.kps,
+          scoreHistory: scoreHistory
         };
       }
 
@@ -1798,6 +2023,17 @@
           state.selectedKpId = e.target.value;
           renderCharts();
         });
+        ['chartSubjectFilter', 'chartTypeFilter', 'chartDateFrom', 'chartDateTo', 'chartView'].forEach(function (id) {
+          document.getElementById(id).addEventListener('change', renderCharts);
+        });
+        function onPointClick(e) {
+          const point = e.target.closest('circle[data-exam-id]');
+          if (!point) return;
+          const examId = point.getAttribute('data-exam-id');
+          if (examId) showPointDetail(examId);
+        }
+        document.getElementById('totalScoreChart').addEventListener('click', onPointClick);
+        document.getElementById('kpRateChart').addEventListener('click', onPointClick);
 
         document.getElementById('addSubjectBtn').addEventListener('click', function () {
           const input = document.getElementById('subjectInput');
@@ -1832,7 +2068,7 @@
           showToast('知识点已添加');
         });
 
-        document.getElementById('subjectList').addEventListener('click', function (e) {
+        document.getElementById('subjectManageList').addEventListener('click', function (e) {
           const btn = e.target.closest('button[data-type]');
           if (!btn) return;
           const v = btn.getAttribute('data-value');
